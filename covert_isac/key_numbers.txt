@@ -1,0 +1,8 @@
+
+  pw=5 e=0.1: CRB=1.0032e-04 | vs_e2:+8.7dB vs_NS:+3.9dB gap_ov:+17.3dB | d=0.0502 a*=82.1
+
+  pw=15 e=0.1: CRB=1.9998e-05 | vs_e2:+15.4dB vs_NS:+1.5dB gap_ov:+10.3dB | d=0.0502 a*=72.1
+
+  pw=45 e=0.1: CRB=3.4258e-06 | vs_e2:+20.4dB vs_NS:+0.4dB gap_ov:+2.6dB | d=0.0502 a*=42.1
+
+  Paper 'over 15dB': actual=15.4dB OK

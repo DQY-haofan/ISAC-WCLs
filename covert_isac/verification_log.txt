@@ -1,0 +1,39 @@
+
+[T1] SKIP (no cvxpy)
+
+[T2] Scaling
+  e=0.01: CRB=1.7031e-03 CRB*e=1.703120e-05
+  e=0.03: CRB=9.3645e-04 CRB*e=2.809341e-05
+  e=0.05: CRB=6.7438e-04 CRB*e=3.371892e-05
+  e=0.10: CRB=4.1205e-04 CRB*e=4.120485e-05
+  e=0.15: CRB=3.0176e-04 CRB*e=4.526371e-05
+  Floor: r=1.0225 OK
+
+[T3] Lemma1
+  L=64: err=0.83% OK
+  L=256: err=0.42% OK
+  L=1024: err=0.21% OK
+
+[T4] KL
+  g=0.1: OK
+  g=0.5: OK
+  g=1.0: OK
+  g=2.0: OK
+
+[T5] Monotonicity
+  pw=5: dec_eps OK
+  pw=15: dec_eps OK
+  pw=45: dec_eps OK
+  e=0.1: dec_phi OK
+  e=0.5: dec_phi OK
+
+[T6] Nt scaling
+  Nt= 4: CRB=1.6799e-04 overt=1.5831e-05 gap=10.3dB
+  Nt= 8: CRB=1.9998e-05 overt=1.8847e-06 gap=10.3dB
+  Nt=16: CRB=2.4704e-06 overt=2.3282e-07 gap=10.3dB
+  Nt=32: CRB=3.0789e-07 overt=2.9017e-08 gap=10.3dB
+  Nt=64: CRB=3.8458e-08 overt=3.6244e-09 gap=10.3dB
+
+==============================================================
+  15/15 ALL CLEAR
+==============================================================
