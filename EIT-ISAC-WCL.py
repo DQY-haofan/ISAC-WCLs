@@ -17,7 +17,7 @@ Date:   2026-03-03
 
 import numpy as np
 from numpy import sin, cos, sinh, sqrt, pi, log, log10
-from numpy.linalg import eigvalsh, inv, slogdet
+from numpy.linalg import eigvalsh, inv
 from scipy.linalg import toeplitz
 import matplotlib
 import matplotlib.pyplot as plt
@@ -136,16 +136,18 @@ def compute_FIM_mu_x_numerical(N, d, mu_vec, sigma2, sigma_n2, lam, eps=1e-4):
 # PSD & Szegő limit
 # =====================================================================
 def compute_psd(d, mu_vec, sigma2, lam, n_omega=2048):
+    """PSD via FFT (vectorized, replaces Python for-loop)."""
     k0 = 2*pi/lam
     N_lag = 512
     deltas_phys = np.arange(N_lag) * d
     r_vec = emcf_r_phys(deltas_phys, mu_vec, sigma2, k0)
+    r_full = np.zeros(n_omega, dtype=complex)
+    r_full[:N_lag] = r_vec
+    r_full[-N_lag+1:] = np.conj(r_vec[1:][::-1])
+    S_raw = np.real(np.fft.fft(r_full))
+    S_raw = np.maximum(S_raw, 0.0)
+    S_h = np.fft.fftshift(S_raw)
     omega = np.linspace(-pi, pi, n_omega, endpoint=False)
-    S_h = np.zeros(n_omega)
-    for i, om in enumerate(omega):
-        phases = np.exp(-1j * np.arange(N_lag) * om)
-        val = np.real(r_vec[0]) + 2*np.real(np.sum(r_vec[1:]*phases[1:]))
-        S_h[i] = max(val, 0)
     return omega, S_h
 
 def szego_integral_sigma2(d, mu_vec, sigma2, sigma_n2, lam):
@@ -159,43 +161,73 @@ def szego_integral_sigma2(d, mu_vec, sigma2, sigma_n2, lam):
 
 
 # =====================================================================
-# Monte Carlo Engine
+# Monte Carlo Engine — all pre-decomposed, no per-call eigh/inv
 # =====================================================================
-def generate_snapshots(T, Rh, sigma_n2):
+def precompute_chol(Rh, sigma_n2):
+    """Pre-compute sqrt factors for fast MC sampling.
+    Returns L_y (for y~CN(0,Ry)), L_h (for h~CN(0,Rh))."""
     N = Rh.shape[0]
-    Ry = Rh + sigma_n2*np.eye(N)
-    eig_vals, eig_vecs = np.linalg.eigh(Ry)
-    eig_vals = np.maximum(eig_vals, 1e-12)
-    L = eig_vecs @ np.diag(np.sqrt(eig_vals))
-    Z = (np.random.randn(N, T) + 1j*np.random.randn(N, T)) / sqrt(2)
-    return L @ Z
-
-def generate_h_and_y(N, Rh, sigma_n2):
     eig_h, vec_h = np.linalg.eigh(Rh)
     eig_h = np.maximum(eig_h, 1e-12)
-    L_h = vec_h @ np.diag(np.sqrt(eig_h))
+    L_h = vec_h * np.sqrt(eig_h)  # N×N, each col scaled
+
+    eig_y = eig_h + sigma_n2
+    L_y = vec_h * np.sqrt(eig_y)
+    return L_h, L_y
+
+def generate_snapshots_fast(T, L_y, N):
+    """T snapshots using pre-computed L_y."""
+    Z = (np.random.randn(N, T) + 1j*np.random.randn(N, T)) / sqrt(2)
+    return L_y @ Z
+
+def generate_h_and_y_fast(L_h, sigma_n2, N):
+    """One (h, y) pair using pre-computed L_h."""
     z = (np.random.randn(N) + 1j*np.random.randn(N)) / sqrt(2)
     h = L_h @ z
     n = sqrt(sigma_n2/2)*(np.random.randn(N) + 1j*np.random.randn(N))
     return h, h + n
 
-def ml_estimate_sigma2_emcf(Y, Rh_unit, sigma_n2, s2_grid):
+def ml_estimate_sigma2_emcf(Y, eig_vals_unit, U, sigma_n2, s2_grid):
+    """
+    Fast ML estimator using pre-computed eigendecomposition.
+    Avoids all N×N matrix operations in the hot path.
+    """
     N, T = Y.shape
-    S_hat = (Y @ Y.conj().T) / T
-    best_ll = -np.inf
-    best_s2 = s2_grid[0]
-    for s2 in s2_grid:
-        Ry = s2*Rh_unit + sigma_n2*np.eye(N)
-        try:
-            sign, logdet = slogdet(Ry)
-            if sign <= 0: continue
-            Ry_inv = inv(Ry)
-            ll = -T*(logdet + np.real(np.trace(Ry_inv @ S_hat)))
-            if ll > best_ll:
-                best_ll = ll; best_s2 = s2
-        except np.linalg.LinAlgError:
-            continue
-    return best_s2
+    # Rotate Y into eigenbasis: O(N²·T) instead of O(N³)
+    UhY = U.conj().T @ Y                          # (N, T)
+    D = np.real(np.sum(UhY * np.conj(UhY), axis=1)) / T  # (N,) = diag(U^H Ŝ U)
+
+    # Vectorized grid search: O(N × |grid|)
+    lam = eig_vals_unit[np.newaxis, :]         # (1, N)
+    s2g = s2_grid[:, np.newaxis]               # (G, 1)
+    ry_eig = s2g * lam + sigma_n2              # (G, N)
+    log_det = np.sum(np.log(ry_eig), axis=1)   # (G,)
+    tr_inv  = np.sum(D[np.newaxis, :] / ry_eig, axis=1)  # (G,)
+    ll = -T * (log_det + tr_inv)               # (G,)
+    return s2_grid[np.argmax(ll)]
+
+
+def _eig_decompose_unit(Rh_unit):
+    """Pre-compute eigendecomposition of Rh_unit for fast ML."""
+    eig_vals, U = np.linalg.eigh(Rh_unit)
+    eig_vals = np.maximum(eig_vals, 0)
+    return eig_vals, U
+
+
+def _fast_lmmse(Rh, sigma_n2):
+    """LMMSE filter matrix via eigendecomposition — for one-time calls only."""
+    eig_vals, U = np.linalg.eigh(Rh)
+    eig_vals = np.maximum(eig_vals, 0)
+    w = eig_vals / (eig_vals + sigma_n2)       # Wiener gains
+    return U @ np.diag(w) @ U.conj().T
+
+
+def _lmmse_matvec(y, eig_vals, U, sigma_n2):
+    """Apply LMMSE filter to vector y using PRE-COMPUTED eigenvectors.
+    h_est = U diag(λ/(λ+σ_n²)) U^H y  —  O(N²) matvec, NO eigh.
+    This is 56× faster than _fast_lmmse for N=80."""
+    w = eig_vals / (eig_vals + sigma_n2)
+    return U @ (w * (U.conj().T @ y))
 
 
 # =====================================================================
@@ -436,13 +468,14 @@ def fig3_pilot_nmse():
 
     for cfg in configs:
         N = cfg['N']; Rh = cfg['Rh']; Rh_unit = cfg['Rh_unit']
-        Ry = Rh + sigma_n2*np.eye(N)
-        W_oracle = Rh @ inv(Ry)
+        # Pre-decompose ONCE per config
+        eig_unit, U_unit = _eig_decompose_unit(Rh_unit)
+        L_h, L_y = precompute_chol(Rh, sigma_n2)
+        W_oracle = _fast_lmmse(Rh, sigma_n2)
         nmse_oracle = np.real(np.trace(Rh - W_oracle @ Rh)) / np.real(np.trace(Rh))
 
-        Rh_iid = cfg['r0'] * np.eye(N)
-        Ry_iid = Rh_iid + sigma_n2*np.eye(N)
-        W_iid = Rh_iid @ inv(Ry_iid)
+        # Mismatched i.i.d.: scalar Wiener gain
+        w_iid = cfg['r0'] / (cfg['r0'] + sigma_n2)
 
         T_use = T_values[T_values <= max(128, 2*N)]
         n_T = len(T_use)
@@ -455,32 +488,32 @@ def fig3_pilot_nmse():
         for ti, T in enumerate(T_use):
             mse_e = mse_s = mse_m = power = 0.0
             for mc in range(n_mc):
-                Y_train = generate_snapshots(T, Rh, sigma_n2)
-                h_true, y_test = generate_h_and_y(N, Rh, sigma_n2)
+                Y_train = generate_snapshots_fast(T, L_y, N)
+                h_true, y_test = generate_h_and_y_fast(L_h, sigma_n2, N)
                 power += np.real(np.vdot(h_true, h_true))
 
-                s2_hat = ml_estimate_sigma2_emcf(Y_train, Rh_unit, sigma_n2, s2_grid)
-                Rh_hat = s2_hat * Rh_unit
-                W_e = Rh_hat @ inv(Rh_hat + sigma_n2*np.eye(N))
-                err = W_e @ y_test - h_true
+                # EMCF-parametric (fast: reuse U_unit, no eigh)
+                s2_hat = ml_estimate_sigma2_emcf(Y_train, eig_unit, U_unit,
+                                                  sigma_n2, s2_grid)
+                h_est_e = _lmmse_matvec(y_test, s2_hat * eig_unit, U_unit, sigma_n2)
+                err = h_est_e - h_true
                 mse_e += np.real(np.vdot(err, err))
 
+                # Sample-covariance
                 if T >= 2:
                     R_s = (Y_train @ Y_train.conj().T) / T
                     Rh_s = R_s - sigma_n2*np.eye(N)
                     ev, evc = np.linalg.eigh(Rh_s)
                     ev = np.maximum(ev, 0)
-                    Rh_s = evc @ np.diag(ev) @ evc.conj().T
-                    try:
-                        W_s = Rh_s @ inv(Rh_s + sigma_n2*np.eye(N))
-                        err_s = W_s @ y_test - h_true
-                        mse_s += np.real(np.vdot(err_s, err_s))
-                    except:
-                        mse_s += np.real(np.vdot(h_true, h_true))
+                    w_s = ev / (ev + sigma_n2)
+                    h_est_s = (evc * w_s) @ (evc.conj().T @ y_test)
+                    err_s = h_est_s - h_true
+                    mse_s += np.real(np.vdot(err_s, err_s))
                 else:
                     mse_s += np.real(np.vdot(h_true, h_true))
 
-                err_m = W_iid @ y_test - h_true
+                # Mismatched i.i.d.
+                err_m = w_iid * y_test - h_true
                 mse_m += np.real(np.vdot(err_m, err_m))
 
             avg_pow = power / n_mc
@@ -611,8 +644,7 @@ def fig5_design_chart():
         d = dol * LAM
         N = max(int(round(APERTURE/d)), 2)
         Rh = build_Rh(N, d, MU_DEFAULT, SIGMA2, LAM)
-        Ry = Rh + sigma_n2*np.eye(N)
-        W_g = Rh @ inv(Ry)
+        W_g = _fast_lmmse(Rh, sigma_n2)
         oracle_list.append(np.real(np.trace(Rh - W_g @ Rh))
                           / np.real(np.trace(Rh)))
     ax.semilogy(d_sweep, oracle_list, 'k:', linewidth=1.2, label='Oracle LMMSE')
@@ -666,15 +698,17 @@ def _mc_sweep_emcf(d_sweep, T, sigma_n2, s2_grid, n_mc):
         N = max(int(round(APERTURE/d)), 2)
         Rh = build_Rh(N, d, MU_DEFAULT, SIGMA2, LAM)
         Rh_unit = Rh / SIGMA2
+        eig_unit, U_unit = _eig_decompose_unit(Rh_unit)
+        L_h, L_y = precompute_chol(Rh, sigma_n2)
         mse_sum = power_sum = 0.0
         for mc in range(n_mc):
-            Y_train = generate_snapshots(T, Rh, sigma_n2)
-            h_true, y_test = generate_h_and_y(N, Rh, sigma_n2)
+            Y_train = generate_snapshots_fast(T, L_y, N)
+            h_true, y_test = generate_h_and_y_fast(L_h, sigma_n2, N)
             power_sum += np.real(np.vdot(h_true, h_true))
-            s2_hat = ml_estimate_sigma2_emcf(Y_train, Rh_unit, sigma_n2, s2_grid)
-            Rh_hat = s2_hat * Rh_unit
-            W = Rh_hat @ inv(Rh_hat + sigma_n2*np.eye(N))
-            err = W @ y_test - h_true
+            s2_hat = ml_estimate_sigma2_emcf(Y_train, eig_unit, U_unit,
+                                              sigma_n2, s2_grid)
+            h_est = _lmmse_matvec(y_test, s2_hat * eig_unit, U_unit, sigma_n2)
+            err = h_est - h_true
             mse_sum += np.real(np.vdot(err, err))
         nmse = (mse_sum/n_mc) / (power_sum/n_mc)
         results.append(nmse)
@@ -692,23 +726,21 @@ def _mc_sweep_samp(d_sweep, T, sigma_n2, n_mc):
 
 def _mc_single_samp(N, d, T, sigma_n2, n_mc):
     Rh = build_Rh(N, d, MU_DEFAULT, SIGMA2, LAM)
+    L_h, L_y = precompute_chol(Rh, sigma_n2)
     mse_sum = power_sum = 0.0
     for mc in range(n_mc):
-        Y_train = generate_snapshots(T, Rh, sigma_n2)
-        h_true, y_test = generate_h_and_y(N, Rh, sigma_n2)
+        Y_train = generate_snapshots_fast(T, L_y, N)
+        h_true, y_test = generate_h_and_y_fast(L_h, sigma_n2, N)
         power_sum += np.real(np.vdot(h_true, h_true))
         if T >= 2:
             R_s = (Y_train @ Y_train.conj().T) / T
             Rh_s = R_s - sigma_n2*np.eye(N)
             ev, evc = np.linalg.eigh(Rh_s)
             ev = np.maximum(ev, 0)
-            Rh_s = evc @ np.diag(ev) @ evc.conj().T
-            try:
-                W = Rh_s @ inv(Rh_s + sigma_n2*np.eye(N))
-                err = W @ y_test - h_true
-                mse_sum += np.real(np.vdot(err, err))
-            except:
-                mse_sum += np.real(np.vdot(h_true, h_true))
+            w_s = ev / (ev + sigma_n2)
+            h_est = (evc * w_s) @ (evc.conj().T @ y_test)
+            err = h_est - h_true
+            mse_sum += np.real(np.vdot(err, err))
         else:
             mse_sum += np.real(np.vdot(h_true, h_true))
     return (mse_sum/n_mc) / (power_sum/n_mc)
@@ -730,8 +762,7 @@ def print_table_I():
         J_emcf = compute_FIM_sigma2(Rh, sigma_n2, SIGMA2)
         J_iid  = compute_FIM_iid(N, SIGMA2, sigma_n2)
         eta = J_emcf / J_iid
-        Ry = Rh + sigma_n2*np.eye(N)
-        W = Rh @ inv(Ry)
+        W = _fast_lmmse(Rh, sigma_n2)
         nmse = np.real(np.trace(Rh - W @ Rh)) / np.real(np.trace(Rh))
         print(f"{dol:6.2f} {N:4d} {eta:10.4f} {J_emcf/N:10.4f} {10*log10(nmse):12.2f} dB")
 

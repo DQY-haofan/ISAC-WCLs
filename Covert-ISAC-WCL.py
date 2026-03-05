@@ -198,8 +198,6 @@ def gen_fig3():
     ax.axhline(y=0,color="k",ls="--",lw=0.6,alpha=0.5)
     ax.axhline(y=3,color="gray",ls=":",lw=0.6,alpha=0.4)
     ax.text(85,3.5,"3 dB",fontsize=7,color="gray",ha="right")
-    ax.fill_between(pr,0,-0.5,alpha=0.08,color="green")
-    ax.text(70,0.8,r"covertness $\approx$ free",fontsize=7,color="darkgreen",style="italic")
     ax.set_xlabel(r"Willie angle $\phi_w$ [deg]")
     ax.set_ylabel(r"CRB penalty vs. overt [dB]")
     ax.set_title(r"$\mathbf{(b)}$ Geometry-dependent penalty (Thm. 2)",fontsize=9,loc="left")
@@ -207,6 +205,74 @@ def gen_fig3():
     ax.legend(fontsize=7,loc="upper right"); ax.grid(True,alpha=0.3)
     plt.tight_layout()
     for e in["pdf","png"]: fig.savefig(os.path.join(OUT,f"fig3_crb_vs_L_and_penalty.{e}"))
+    plt.close(fig); print(f"done ({time.time()-t0:.1f}s)")
+
+# =======================================================================
+# FIG 4: (a) Beam tilt mechanism  (b) CRB vs Nt
+# =======================================================================
+def gen_fig4():
+    print("[Fig4] Beam tilt + CRB vs Nt...",end=" ",flush=True); t0=time.time()
+    fig,axes=plt.subplots(1,2,figsize=(COL2,2.8))
+
+    # (a) Beam tilt: alpha* [deg] vs eps
+    ax=axes[0]
+    ev=np.logspace(np.log10(0.01),np.log10(5),150)
+    pw_list=[5,15,30,45,75]
+    cm=plt.cm.viridis
+    colors=[cm(k) for k in np.linspace(0.1,0.9,len(pw_list))]
+    for i,pw in enumerate(pw_list):
+        alphas=[np.degrees(thm1(pw,ep,L)[3]) for ep in ev]
+        ax.semilogx(ev,alphas,color=colors[i],lw=1.2,label=rf"$\phi_w={pw}^\circ$")
+        for j in range(len(alphas)-1):
+            if alphas[j]>0.1 and alphas[j+1]<0.1:
+                ax.plot(ev[j],alphas[j],"o",color=colors[i],ms=5,mfc="none",mew=1.2)
+                break
+    for pw in pw_list:
+        e1,e2,_=sbasis(th0,Nt); h=hwch(pw,e1,e2)
+        a_=np.abs(e1.conj()@h); b_=np.abs(e2.conj()@h)
+        an=np.degrees(np.arctan2(b_,a_))
+        ax.axhline(y=an,color="gray",ls=":",lw=0.4,alpha=0.3)
+    ax.set_xlabel(r"Covertness level $\varepsilon$")
+    ax.set_ylabel(r"Optimal beam tilt $\alpha^*$ [deg]")
+    ax.set_title(r"$\mathbf{(a)}$ Beam tilt mechanism (Thm. 1)",fontsize=9,loc="left")
+    ax.legend(fontsize=6.5,loc="upper right")
+    ax.grid(True,alpha=0.3); ax.set_ylim([-2,92])
+
+    # (b) CRB vs Nt — simplified: one eps per phi_w + overt + gap annotation
+    ax=axes[1]
+    Nt_vals=np.array([4,6,8,12,16,24,32,48,64])
+    ep_fix=0.1
+    pw_show=[5,15,45]
+    cl_pw=["tab:red","tab:blue","tab:green"]
+    mk_pw=["o","s","^"]
+
+    crbs_ov=[crb_ov(L,Nv=n) for n in Nt_vals]
+    ax.loglog(Nt_vals,crbs_ov,"k--",lw=1.5,label="Overt",zorder=5)
+
+    for i,pw in enumerate(pw_show):
+        crbs=[thm1(pw,ep_fix,L,Nv=n)[0] for n in Nt_vals]
+        ax.loglog(Nt_vals,crbs,color=cl_pw[i],ls="-",lw=1.2,
+                  marker=mk_pw[i],ms=3.5,mfc="none",
+                  label=rf"$\phi_w={pw}^\circ$, $\varepsilon={ep_fix}$")
+
+    # Annotate constant gap for phi_w=15
+    idx=2  # Nt=8
+    c_cov=thm1(15,0.1,L,Nv=Nt_vals[idx])[0]
+    c_ov=crb_ov(L,Nv=Nt_vals[idx])
+    gap=10*np.log10(c_cov/c_ov)
+    ax.annotate("",xy=(Nt_vals[idx],c_ov),xytext=(Nt_vals[idx],c_cov),
+        arrowprops=dict(arrowstyle="<->",color="tab:blue",lw=0.8))
+    ax.text(Nt_vals[idx]*1.3,(c_cov*c_ov)**0.5,f"{gap:.1f} dB\n(constant)",
+        fontsize=6.5,color="tab:blue",va="center")
+
+    ax.set_xlabel(r"Number of antennas $N_t$")
+    ax.set_ylabel(r"CRB$(\theta_0)$ [rad$^2$]")
+    ax.set_title(r"$\mathbf{(b)}$ Array gain under covertness",fontsize=9,loc="left")
+    ax.legend(fontsize=6.5,loc="upper right")
+    ax.grid(True,alpha=0.3,which="both")
+    ax.set_xticks(Nt_vals); ax.set_xticklabels([str(v) for v in Nt_vals],fontsize=6.5)
+    plt.tight_layout()
+    for e in["pdf","png"]: fig.savefig(os.path.join(OUT,f"fig4_tilt_and_Nt.{e}"))
     plt.close(fig); print(f"done ({time.time()-t0:.1f}s)")
 
 # === Verification ===
@@ -288,7 +354,7 @@ def main():
     print(f"\n{'='*62}\n  Covert ISAC CRB V7 | Dong,Wang,Cai,Akan | IEEE CL\n"
           f"  Nt={Nt} P={P}W L={L} | {OUT}\n{'='*62}\n")
     t0=time.time()
-    gen_fig2(); gen_fig3()
+    gen_fig2(); gen_fig3(); gen_fig4()
     aok=verify(); key_nums()
     dt=time.time()-t0
     print(f"\n{'-'*62}")
